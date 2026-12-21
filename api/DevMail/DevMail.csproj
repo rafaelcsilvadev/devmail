@@ -8,9 +8,11 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <PackageReference Include="FluentValidation.DependencyInjectionExtensions" Version="12.2.0" />
         <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
         <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
         <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+        <PackageReference Include="StackExchange.Redis" Version="3.6.0" />
     </ItemGroup>
 
     <ItemGroup>
