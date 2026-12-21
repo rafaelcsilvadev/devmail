@@ -1,6 +1,6 @@
 # Software Design
 
-Layered design for the DevMail API. A request flows through five pieces:
+Layered design for the DevMail API, organized by feature. There is one API project, `DevMail.csproj`, at the root next to `Program.cs` and `appsettings.json`. Each feature is a folder under `src/` and holds its own layers. A request flows through five pieces:
 
 ```
 HTTP request
@@ -10,19 +10,19 @@ DTO  ──►  Endpoint  ──►  Service  ──►  Repository  ──►  
 (contract) (HTTP)       (rules)       (persistence)    (model)
 ```
 
-The example below uses a `Message` feature. Replace it with the real domain terms (see the project glossary).
+The example below uses a `Users` feature. Replace it with the real domain terms (see the project glossary).
 
 ## 1. Rules of the road
 
-| Layer      | Responsibility                                        | Knows about                | Must NOT know about          |
-|------------|-------------------------------------------------------|----------------------------|------------------------------|
-| DTO        | Shape of data going in/out of the API                 | nothing                    | Entities, EF Core            |
-| Endpoint   | HTTP: routing, status codes, binding, validation call | DTOs, Service interface    | Repositories, Entities, EF   |
-| Service    | Business rules, orchestration, DTO ↔ Entity mapping   | DTOs, Entities, Repository interface | HTTP (`HttpContext`, status codes) |
-| Repository | Data access (queries, save)                           | Entities, `DbContext`      | DTOs, business rules         |
-| Entity     | Domain model persisted in the database                | nothing                    | DTOs, EF Core types          |
+| Layer      | Responsibility                                        | Knows about                           | Must NOT know about                |
+|------------|-------------------------------------------------------|---------------------------------------|------------------------------------|
+| DTO        | Shape of data going in/out of the API                 | nothing                               | Entities, EF Core                  |
+| Endpoint   | HTTP: routing, status codes, binding                  | DTOs, Service interface               | Repositories, Entities, EF Core    |
+| Service    | Business rules, orchestration, DTO ↔ Entity mapping   | DTOs, Entities, Repository interface  | HTTP (`HttpContext`, status codes) |
+| Repository | Data access (queries, save)                           | Entities, `DbContext`                 | DTOs, business rules               |
+| Entity     | Domain model persisted in the database                | nothing                               | DTOs, EF Core types                |
 
-Dependency direction is one way: **Endpoint → Service → Repository → Entity**. DTOs live at the edge and are mapped to entities inside the Service.
+Dependency direction inside a feature is one way: **Endpoint → Service → Repository → Entity**. DTOs live at the edge and are mapped to entities inside the Service.
 
 Key rules:
 
@@ -30,53 +30,70 @@ Key rules:
 - Services and repositories are exposed through interfaces and registered in DI.
 - Business rules live only in the Service. Endpoints stay thin; repositories stay dumb.
 - Services return domain results or throw domain exceptions. They never return HTTP status codes.
+- A feature does not reach into another feature's Repository or Entity. It calls the other feature's Service interface.
+- Each feature exposes one DI extension (`AddUsers`), so `Program.cs` does not name concrete classes.
 
-## 2. Folder layout (by layer)
-
-One directory per layer. Each file is named after its feature (`Message...`). The namespace follows the directory.
+## 2. Folder layout
 
 ```
-DevMail/
+api/DevMail/
+├── DevMail.sln
+├── compose.yaml
+├── DevMail.csproj
 ├── Program.cs
-├── DTOs/
-│   ├── CreateMessageRequest.cs
-│   └── MessageResponse.cs
-├── Endpoints/
-│   └── MessageEndpoints.cs
-├── Services/
-│   ├── IMessageService.cs
-│   └── MessageService.cs
-├── Repositories/
-│   ├── IMessageRepository.cs
-│   └── MessageRepository.cs
-├── Entities/
-│   └── Message.cs
-└── Data/
-    └── AppDbContext.cs
+├── appsettings.json
+├── src/
+│   ├── Data/
+│   │   └── AppDbContext.cs
+│   └── Users/
+│       ├── DependencyInjection.cs
+│       ├── DTOs/
+│       │   ├── CreateUserRequest.cs
+│       │   └── UserResponse.cs
+│       ├── Endpoints/
+│       │   └── UserEndpoints.cs
+│       ├── Entities/
+│       │   └── User.cs
+│       ├── Repositories/
+│       │   ├── IUserRepository.cs
+│       │   └── UserRepository.cs
+│       └── Services/
+│           ├── IUserService.cs
+│           └── UserService.cs
+└── DevMail.Tests/
+    └── Users/
+        └── UserServiceTests.cs
 ```
+
+A new feature (for example `Messages/`) is a sibling of `Users/` with the same five subfolders.
 
 Notes:
 
-- `Endpoints/` and `Data/` are not in the original list. They are needed: the endpoints are layer 2 of the flow, and the `DbContext` has to live somewhere.
-- Interface and implementation share the same directory (`IMessageService` next to `MessageService`).
-- Trade-off: with many features, each directory grows and one feature is spread across six folders. If that hurts later, move to feature folders with layers inside. Not needed now.
-
-Tests go in a separate project (`DevMail.Tests`), never inside `DevMail/`.
+- The folder and namespace are `Users` (plural), not `User`. A namespace named `User` clashes with the `User` entity inside it: `User` would resolve to the namespace, not the class.
+- `Data/` holds what is shared by all features: the `DbContext`. Each feature adds its `DbSet` there.
+- Interface and implementation share a directory (`IUserService` next to `UserService`).
+- Namespaces follow the folders: `DevMail.Users.Services`, `DevMail.Users.Entities`, and so on.
+- `DevMail.csproj`, `Program.cs` and `appsettings.json` stay at the project root, outside `src/`. `src/` holds only feature code and shared code (`Data/`).
+- Tests go in a separate project, `DevMail.Tests`, next to `DevMail.csproj` and mirroring the feature folders. Never inside `src/`.
+- Because `DevMail.csproj` sits at the root, the SDK would compile `DevMail.Tests/**/*.cs` into the API. Add `<Compile Remove="DevMail.Tests/**" />` to `DevMail.csproj` (and the same for `bin/` and `obj/` of the test project if they leak).
+- Trade-off: it is one project, so the compiler does not block a forbidden reference (for example an Endpoint using a Repository). The rules in section 1 are kept by convention and code review. If that fails in practice, add architecture tests (see open items).
+- Migration from the current scaffold: `DevMail/DevMail/` content moves up to `api/DevMail/` (csproj, `Program.cs`, `appsettings.json`), feature and shared code goes to `src/`, and `DevMail.Tests` stays where it is. Do it in its own refactor commit, separate from behavior changes.
 
 ## 3. Layer by layer, with code
 
 ### 3.1 Entity
 
-Plain class that maps to a table. No DTO or HTTP concerns.
+Plain class that maps to a table. No DTO, HTTP or EF Core concerns.
 
 ```csharp
-namespace DevMail.Entities;
+// src/Users/Entities/User.cs
+namespace DevMail.Users.Entities;
 
-public class Message
+public class User
 {
     public Guid Id { get; set; }
-    public string Subject { get; set; } = string.Empty;
-    public string Body { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
 }
 ```
@@ -86,17 +103,17 @@ public class Message
 Records, one file per direction. Request DTOs carry input only; response DTOs expose only what the client should see.
 
 ```csharp
-// DTOs/CreateMessageRequest.cs
-namespace DevMail.DTOs;
+// src/Users/DTOs/CreateUserRequest.cs
+namespace DevMail.Users.DTOs;
 
-public record CreateMessageRequest(string Subject, string Body);
+public record CreateUserRequest(string Name, string Email);
 ```
 
 ```csharp
-// DTOs/MessageResponse.cs
-namespace DevMail.DTOs;
+// src/Users/DTOs/UserResponse.cs
+namespace DevMail.Users.DTOs;
 
-public record MessageResponse(Guid Id, string Subject, string Body, DateTime CreatedAt);
+public record UserResponse(Guid Id, string Name, string Email, DateTime CreatedAt);
 ```
 
 ### 3.3 Repository
@@ -104,27 +121,27 @@ public record MessageResponse(Guid Id, string Subject, string Body, DateTime Cre
 Talks to the database through `DbContext`. Returns entities. No business rules.
 
 ```csharp
-// Repositories/IMessageRepository.cs and MessageRepository.cs
+// src/Users/Repositories/IUserRepository.cs and UserRepository.cs
 using DevMail.Data;
-using DevMail.Entities;
+using DevMail.Users.Entities;
 using Microsoft.EntityFrameworkCore;
 
-namespace DevMail.Repositories;
+namespace DevMail.Users.Repositories;
 
-public interface IMessageRepository
+public interface IUserRepository
 {
-    Task<Message?> GetByIdAsync(Guid id, CancellationToken ct);
-    Task AddAsync(Message message, CancellationToken ct);
+    Task<User?> GetByIdAsync(Guid id, CancellationToken ct);
+    Task AddAsync(User user, CancellationToken ct);
 }
 
-public class MessageRepository(AppDbContext db) : IMessageRepository
+public class UserRepository(AppDbContext db) : IUserRepository
 {
-    public Task<Message?> GetByIdAsync(Guid id, CancellationToken ct) =>
-        db.Messages.FirstOrDefaultAsync(m => m.Id == id, ct);
+    public Task<User?> GetByIdAsync(Guid id, CancellationToken ct) =>
+        db.Users.FirstOrDefaultAsync(u => u.Id == id, ct);
 
-    public async Task AddAsync(Message message, CancellationToken ct)
+    public async Task AddAsync(User user, CancellationToken ct)
     {
-        db.Messages.Add(message);
+        db.Users.Add(user);
         await db.SaveChangesAsync(ct);
     }
 }
@@ -135,47 +152,47 @@ public class MessageRepository(AppDbContext db) : IMessageRepository
 Holds the rules and does the mapping. Receives a request DTO, returns a response DTO.
 
 ```csharp
-// Services/IMessageService.cs and MessageService.cs
-using DevMail.DTOs;
-using DevMail.Entities;
-using DevMail.Repositories;
+// src/Users/Services/IUserService.cs and UserService.cs
+using DevMail.Users.DTOs;
+using DevMail.Users.Entities;
+using DevMail.Users.Repositories;
 
-namespace DevMail.Services;
+namespace DevMail.Users.Services;
 
-public interface IMessageService
+public interface IUserService
 {
-    Task<MessageResponse> CreateAsync(CreateMessageRequest request, CancellationToken ct);
-    Task<MessageResponse?> GetByIdAsync(Guid id, CancellationToken ct);
+    Task<UserResponse> CreateAsync(CreateUserRequest request, CancellationToken ct);
+    Task<UserResponse?> GetByIdAsync(Guid id, CancellationToken ct);
 }
 
-public class MessageService(IMessageRepository repository) : IMessageService
+public class UserService(IUserRepository repository) : IUserService
 {
-    public async Task<MessageResponse> CreateAsync(CreateMessageRequest request, CancellationToken ct)
+    public async Task<UserResponse> CreateAsync(CreateUserRequest request, CancellationToken ct)
     {
-        // Business rule example: subject is required.
-        if (string.IsNullOrWhiteSpace(request.Subject))
-            throw new ArgumentException("Subject is required.", nameof(request));
+        // Business rule example: email is required.
+        if (string.IsNullOrWhiteSpace(request.Email))
+            throw new ArgumentException("Email is required.", nameof(request));
 
-        var message = new Message
+        var user = new User
         {
             Id = Guid.NewGuid(),
-            Subject = request.Subject.Trim(),
-            Body = request.Body,
+            Name = request.Name.Trim(),
+            Email = request.Email.Trim().ToLowerInvariant(),
             CreatedAt = DateTime.UtcNow
         };
 
-        await repository.AddAsync(message, ct);
-        return ToResponse(message);
+        await repository.AddAsync(user, ct);
+        return ToResponse(user);
     }
 
-    public async Task<MessageResponse?> GetByIdAsync(Guid id, CancellationToken ct)
+    public async Task<UserResponse?> GetByIdAsync(Guid id, CancellationToken ct)
     {
-        var message = await repository.GetByIdAsync(id, ct);
-        return message is null ? null : ToResponse(message);
+        var user = await repository.GetByIdAsync(id, ct);
+        return user is null ? null : ToResponse(user);
     }
 
-    private static MessageResponse ToResponse(Message m) =>
-        new(m.Id, m.Subject, m.Body, m.CreatedAt);
+    private static UserResponse ToResponse(User u) =>
+        new(u.Id, u.Name, u.Email, u.CreatedAt);
 }
 ```
 
@@ -184,28 +201,28 @@ public class MessageService(IMessageRepository repository) : IMessageService
 Minimal API, grouped per feature through an extension method. Only translates HTTP ↔ Service.
 
 ```csharp
-// Endpoints/MessageEndpoints.cs
-using DevMail.DTOs;
-using DevMail.Services;
+// src/Users/Endpoints/UserEndpoints.cs
+using DevMail.Users.DTOs;
+using DevMail.Users.Services;
 
-namespace DevMail.Endpoints;
+namespace DevMail.Users.Endpoints;
 
-public static class MessageEndpoints
+public static class UserEndpoints
 {
-    public static IEndpointRouteBuilder MapMessageEndpoints(this IEndpointRouteBuilder app)
+    public static IEndpointRouteBuilder MapUserEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/messages").WithTags("Messages");
+        var group = app.MapGroup("/api/users").WithTags("Users");
 
-        group.MapPost("/", async (CreateMessageRequest request, IMessageService service, CancellationToken ct) =>
+        group.MapPost("/", async (CreateUserRequest request, IUserService service, CancellationToken ct) =>
         {
             var created = await service.CreateAsync(request, ct);
-            return Results.Created($"/api/messages/{created.Id}", created);
+            return Results.Created($"/api/users/{created.Id}", created);
         });
 
-        group.MapGet("/{id:guid}", async (Guid id, IMessageService service, CancellationToken ct) =>
+        group.MapGet("/{id:guid}", async (Guid id, IUserService service, CancellationToken ct) =>
         {
-            var message = await service.GetByIdAsync(id, ct);
-            return message is null ? Results.NotFound() : Results.Ok(message);
+            var user = await service.GetByIdAsync(id, ct);
+            return user is null ? Results.NotFound() : Results.Ok(user);
         });
 
         return app;
@@ -215,26 +232,50 @@ public static class MessageEndpoints
 
 ### 3.6 DbContext
 
+Shared by all features. Each feature adds its `DbSet`.
+
 ```csharp
-// Data/AppDbContext.cs
-using DevMail.Entities;
+// src/Data/AppDbContext.cs
+using DevMail.Users.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace DevMail.Data;
 
 public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
-    public DbSet<Message> Messages => Set<Message>();
+    public DbSet<User> Users => Set<User>();
 }
 ```
 
-### 3.7 Wiring in `Program.cs`
+### 3.7 Feature DI
+
+Each feature registers its own pieces.
 
 ```csharp
+// src/Users/DependencyInjection.cs
+using DevMail.Users.Repositories;
+using DevMail.Users.Services;
+
+namespace DevMail.Users;
+
+public static class DependencyInjection
+{
+    public static IServiceCollection AddUsers(this IServiceCollection services)
+    {
+        services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IUserService, UserService>();
+        return services;
+    }
+}
+```
+
+### 3.8 Wiring in `Program.cs`
+
+```csharp
+// Program.cs
 using DevMail.Data;
-using DevMail.Endpoints;
-using DevMail.Repositories;
-using DevMail.Services;
+using DevMail.Users;
+using DevMail.Users.Endpoints;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -244,8 +285,7 @@ builder.Services.AddOpenApi();
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
 
-builder.Services.AddScoped<IMessageRepository, MessageRepository>();
-builder.Services.AddScoped<IMessageService, MessageService>();
+builder.Services.AddUsers();
 
 var app = builder.Build();
 
@@ -256,18 +296,18 @@ if (app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 
-app.MapMessageEndpoints();
+app.MapUserEndpoints();
 
 app.Run();
 ```
 
-## 4. Request walkthrough: `POST /api/messages`
+## 4. Request walkthrough: `POST /api/users`
 
-1. The endpoint binds the JSON body into `CreateMessageRequest` (DTO).
-2. The endpoint calls `IMessageService.CreateAsync`.
-3. The service checks the rules, builds a `Message` (Entity) and calls `IMessageRepository.AddAsync`.
+1. The endpoint binds the JSON body into `CreateUserRequest` (DTO).
+2. The endpoint calls `IUserService.CreateAsync`.
+3. The service checks the rules, builds a `User` (Entity) and calls `IUserRepository.AddAsync`.
 4. The repository saves it through `AppDbContext`.
-5. The service maps the entity to `MessageResponse` and returns it.
+5. The service maps the entity to `UserResponse` and returns it.
 6. The endpoint answers `201 Created` with the response DTO.
 
 ## 5. Open items (to decide before the first feature)
@@ -281,4 +321,5 @@ These are proposals, not decisions. Each one needs a yes/no.
 | 3 | Mapping | Manual mapping methods (as above) | Few fields, explicit, no library to maintain. Revisit if mapping becomes repetitive |
 | 4 | Database access | EF Core + Npgsql, migrations in the project | Matches the Postgres in `docker-compose.yml` |
 | 5 | Repository over `DbContext` | Keep the repository layer | Requested design; also isolates queries and eases service tests with fakes |
-| 6 | Tests | `DevMail.Tests` project: unit tests for Services (fake repository), integration tests for Endpoints | Follows the "tests live apart" rule |
+| 6 | Tests | `DevMail.Tests`: unit tests for Services (fake repository), integration tests for Endpoints, mirroring the feature folders | Follows the "tests live apart" rule |
+| 7 | Layer rules | Convention + code review now; add architecture tests (NetArchTest) if a rule gets broken | One project cannot block forbidden references at compile time |
