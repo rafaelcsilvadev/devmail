@@ -319,10 +319,10 @@ These are proposals, not decisions. Each one needs a yes/no.
 
 | # | Topic | Recommendation | Why |
 |---|-------|----------------|-----|
-| 1 | Validation | Start with simple checks in the Service; adopt FluentValidation when rules grow | Avoids a dependency before it pays off |
+| 1 | Validation | FluentValidation for request DTOs | Rules live in validator classes, out of controllers and services |
 | 2 | Error handling | Domain exceptions + one global `IExceptionHandler` mapping to `ProblemDetails` | Keeps endpoints free of try/catch and status-code logic |
 | 3 | Mapping | Manual mapping methods (as above) | Few fields, explicit, no library to maintain. Revisit if mapping becomes repetitive |
-| 4 | Database access | EF Core + Npgsql, migrations in the project | Matches the Postgres in `docker-compose.yml` |
+| 4 | Database access | EF Core + Npgsql, migrations in the project | Matches the Postgres in `compose.yaml` |
 | 5 | Repository over `DbContext` | Keep the repository layer | Requested design; also isolates queries and eases service tests with fakes |
 | 6 | Tests | `DevMail.Tests`: unit tests for Services (fake repository), integration tests for Endpoints, mirroring the feature folders | Follows the "tests live apart" rule |
 | 7 | Layer rules | Convention + code review now; add architecture tests (NetArchTest) if a rule gets broken | One project cannot block forbidden references at compile time |

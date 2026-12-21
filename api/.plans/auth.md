@@ -100,7 +100,7 @@ Settings of the chosen technologies that this feature needs to work safely. Busi
 | `maxmemory-policy` | `noeviction` | Eviction would drop codes and `login:fail` counters. A dropped counter lifts a lockout |
 | Persistence | AOF `everysec` `[ok]` | A restart with no persistence resets every lockout window. Losing codes only costs a resend (A4) |
 | Access | `requirepass` or an ACL user limited to `GET`, `GETDEL`, `SET`, `INCR`, `EXPIRE`, `DEL`; private network; TLS outside local dev | A reachable Redis lets anyone read codes or reset counters |
-| `docker-compose.yml` | port published to localhost only; `requirepass` set; data volume only if AOF is on `[ok]` | Dev stays off the network. A container restart without persistence wipes lockout counters, so dev behavior differs from the intended one |
+| `compose.yaml` | port published to localhost only; `requirepass` set; data volume only if AOF is on `[ok]` | Dev stays off the network. A container restart without persistence wipes lockout counters, so dev behavior differs from the intended one |
 | Client timeouts | connect and command about 1 s `[ok]` | An outage fails fast, so `sign-up` still answers `202` instead of hanging |
 | Key prefix | per environment | Dev and test never share codes or counters |
 
