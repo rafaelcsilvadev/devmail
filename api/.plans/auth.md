@@ -167,7 +167,7 @@ Tests first (red):
 
 ### Tokens and sessions
 - Refresh token reused after rotation → theft: revoke the whole `FamilyId`.
-- Two parallel refresh calls with the same token look like reuse and log the user out. Add a short grace window (~10 s) that returns the same successor `[?]`.
+- Two parallel refresh calls with the same token look like reuse and log the user out. A **10 s grace window**, counted from the rotation, covers this: a replay inside it is not theft. The server keeps only hashes, so it cannot return the same successor; it issues a sibling token in the same family and leaves the first successor alive. No grace if the family has no live token left (sign-out, earlier theft) or the account is `Locked`/`Disabled`.
 - Access token stays valid up to 15 min after sign-out. Accept in v1; v2 adds the `pwdchanged` check for password changes.
 - Expired refresh token → `401`, sign in again. A background job deletes old rows.
 - JWT signing key comes from configuration or a secret store, never the repo. Support more than one key (`kid`) so rotation does not log everyone out. Pin the algorithm; reject `alg=none`.
