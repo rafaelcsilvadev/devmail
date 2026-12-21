@@ -1,6 +1,6 @@
 # Software Design
 
-Layered design for the DevMail API, organized by feature. There is one API project, `DevMail.csproj`, at the root next to `Program.cs` and `appsettings.json`. Each feature is a folder under `src/` and holds its own layers. A request flows through five pieces:
+Layered design for the DevMail API, organized by feature. There is one API project, `DevMail.csproj`, in `api/DevMail/`, next to `Program.cs` and `appsettings.json`. Each feature is a folder under `src/` and holds its own layers. A request flows through five pieces:
 
 ```
 HTTP request
@@ -36,31 +36,34 @@ Key rules:
 ## 2. Folder layout
 
 ```
-api/DevMail/
+api/
 ├── DevMail.sln
 ├── compose.yaml
-├── DevMail.csproj
-├── Program.cs
-├── appsettings.json
-├── src/
-│   ├── Data/
-│   │   └── AppDbContext.cs
-│   └── Users/
-│       ├── DependencyInjection.cs
-│       ├── DTOs/
-│       │   ├── CreateUserRequest.cs
-│       │   └── UserResponse.cs
-│       ├── Endpoints/
-│       │   └── UserEndpoints.cs
-│       ├── Entities/
-│       │   └── User.cs
-│       ├── Repositories/
-│       │   ├── IUserRepository.cs
-│       │   └── UserRepository.cs
-│       └── Services/
-│           ├── IUserService.cs
-│           └── UserService.cs
+├── DevMail/
+│   ├── DevMail.csproj
+│   ├── Dockerfile
+│   ├── Program.cs
+│   ├── appsettings.json
+│   └── src/
+│       ├── Data/
+│       │   └── AppDbContext.cs
+│       └── Users/
+│           ├── DependencyInjection.cs
+│           ├── DTOs/
+│           │   ├── CreateUserRequest.cs
+│           │   └── UserResponse.cs
+│           ├── Endpoints/
+│           │   └── UserEndpoints.cs
+│           ├── Entities/
+│           │   └── User.cs
+│           ├── Repositories/
+│           │   ├── IUserRepository.cs
+│           │   └── UserRepository.cs
+│           └── Services/
+│               ├── IUserService.cs
+│               └── UserService.cs
 └── DevMail.Tests/
+    ├── DevMail.Tests.csproj
     └── Users/
         └── UserServiceTests.cs
 ```
@@ -74,10 +77,10 @@ Notes:
 - Interface and implementation share a directory (`IUserService` next to `UserService`).
 - Namespaces follow the folders: `DevMail.Users.Services`, `DevMail.Users.Entities`, and so on.
 - `DevMail.csproj`, `Program.cs` and `appsettings.json` stay at the project root, outside `src/`. `src/` holds only feature code and shared code (`Data/`).
-- Tests go in a separate project, `DevMail.Tests`, next to `DevMail.csproj` and mirroring the feature folders. Never inside `src/`.
-- Because `DevMail.csproj` sits at the root, the SDK would compile `DevMail.Tests/**/*.cs` into the API. Add `<Compile Remove="DevMail.Tests/**" />` to `DevMail.csproj` (and the same for `bin/` and `obj/` of the test project if they leak).
+- Everything backend lives under `api/`. The solution and `compose.yaml` sit at `api/`; the API project is `api/DevMail/` and the tests are `api/DevMail.Tests/`.
+- Tests go in a separate project, `DevMail.Tests`, a sibling of `DevMail/` that mirrors the feature folders. Never inside `src/`. Since it is outside the API project folder, the SDK does not compile it into the API.
 - Trade-off: it is one project, so the compiler does not block a forbidden reference (for example an Endpoint using a Repository). The rules in section 1 are kept by convention and code review. If that fails in practice, add architecture tests (see open items).
-- Migration from the current scaffold: `DevMail/DevMail/` content moves up to `api/DevMail/` (csproj, `Program.cs`, `appsettings.json`), feature and shared code goes to `src/`, and `DevMail.Tests` stays where it is. Do it in its own refactor commit, separate from behavior changes.
+- The scaffold already has this layout: the solution at `api/`, the API project in `api/DevMail/` and the tests in `api/DevMail.Tests/`. Feature and shared code is added under `api/DevMail/src/`.
 
 ## 3. Layer by layer, with code
 
