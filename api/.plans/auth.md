@@ -30,7 +30,7 @@ Open: where the client keeps the refresh token (`HttpOnly` cookie for browsers, 
 | POST | `/api/auth/resend-verification` | New code. Always `202` |
 | POST | `/api/auth/sign-in` | Returns access + refresh token |
 | POST | `/api/auth/refresh` | Rotates the refresh token |
-| POST | `/api/auth/sign-out` | Revokes the current refresh token |
+| POST | `/api/auth/sign-out` | Revokes the whole session (the token's family). Always `204` |
 | GET | `/api/users/me` | Current user (`Id`, `Email`, `DisplayName`, `EmailVerified`) |
 
 ### v2
@@ -168,6 +168,7 @@ Tests first (red):
 ### Tokens and sessions
 - Refresh token reused after rotation → theft: revoke the whole `FamilyId`.
 - Two parallel refresh calls with the same token look like reuse and log the user out. A **10 s grace window**, counted from the rotation, covers this: a replay inside it is not theft. The server keeps only hashes, so it cannot return the same successor; it issues a sibling token in the same family and leaves the first successor alive. No grace if the family has no live token left (sign-out, earlier theft) or the account is `Locked`/`Disabled`.
+- Sign-out revokes the whole **family**, not one row, so the sibling token from a grace-window replay dies too. A rotated token still ends the session. Other families of the user stay alive. It is idempotent: unknown, expired, blank or already revoked tokens are not an error.
 - Access token stays valid up to 15 min after sign-out. Accept in v1; v2 adds the `pwdchanged` check for password changes.
 - Expired refresh token → `401`, sign in again. A background job deletes old rows.
 - JWT signing key comes from configuration or a secret store, never the repo. Support more than one key (`kid`) so rotation does not log everyone out. Pin the algorithm; reject `alg=none`.
