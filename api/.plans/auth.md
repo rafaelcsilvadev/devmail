@@ -1,10 +1,8 @@
 # Auth
 
-Status: **draft for discussion**. Items marked `[?]` still need a decision.
+Status: **approved**. Feature folders: `src/Auth/` (sign-up, sign-in, tokens, codes) and `src/Users/` (the account, `me`). Auth calls `IUserService`; it never touches the user repository (see software-design, section 1). Edge cases are tagged `[?]` (not discussed), `[ok]` (real) or `[x]` (dropped).
 
-Feature folders: `src/Auth/` (sign-up, sign-in, tokens, codes) and `src/Users/` (the account, `me`). Auth calls `IUserService`; it never touches the user repository (see software-design, section 1).
-
-## 1. Decisions taken
+## 1. Decisions
 
 | # | Decision | Why |
 |---|----------|-----|
@@ -14,18 +12,17 @@ Feature folders: `src/Auth/` (sign-up, sign-in, tokens, codes) and `src/Users/` 
 | A4 | Email verification and password reset use a **6-digit code in Redis** | Native TTL, atomic consume, losing Redis only costs a resend |
 | A5 | One user = one account. No organizations, no roles in v1 | Teams change the data model; decide before, not after |
 | A6 | Sign-in is refused until the email is verified | A mail product must not send to unverified addresses |
-| A7 | Password hashing with ASP.NET `PasswordHasher<T>` (PBKDF2) `[?]` Argon2id | No custom crypto |
+| A7 | Password hashing with ASP.NET `PasswordHasher<T>` (PBKDF2) `[ok]`. Argon2id dropped | No custom crypto, no extra package. Strength comes from `IterationCount` (4.3) |
 | A8 | Email delivery behind `IEmailSender`. v1 implementation only logs the code (dev) | Avoids a circular dependency on the mail product itself |
+| A9 | Refresh token travels in an `HttpOnly` cookie only `[ok]`. No JSON body option | The client is a web app. A script cannot read the cookie, so XSS cannot steal the token |
+| A10 | Non-ASCII email addresses are rejected in v1 `[ok]` | Avoids lookalike (homograph) accounts |
+| A11 | Verifying the email does not sign the user in; the client calls `sign-in` `[ok]` | Keeps token issuing in one place |
 
-Open: where the client keeps the refresh token (`HttpOnly` cookie for browsers, JSON body for mobile/CLI) `[?]`. Recommend the cookie if the client is a browser app.
-
-## 2. Phases
-
-### v1 (build first)
+## 2. Endpoints
 
 | Method | Route | Purpose |
 |--------|-------|---------|
-| POST | `/api/auth/sign-up` | Create the account, send the verification code |
+| POST | `/api/auth/sign-up` | Create the account, send the verification code. `202` |
 | POST | `/api/auth/verify-email` | `email + code` |
 | POST | `/api/auth/resend-verification` | New code. Always `202` |
 | POST | `/api/auth/forgot-password` | Send a reset code. Always `202` |
@@ -34,17 +31,7 @@ Open: where the client keeps the refresh token (`HttpOnly` cookie for browsers, 
 | POST | `/api/auth/sign-out` | Revokes the whole session (the token's family). Always `204` |
 | GET | `/api/users/me` | Current user (`Id`, `Email`, `DisplayName`, `EmailVerified`) |
 
-### v2
-
-| Method | Route | Purpose |
-|--------|-------|---------|
-| POST | `/api/auth/reset-password` | `email + code + newPassword`, revokes all sessions |
-| POST | `/api/auth/change-password` | Authenticated (see 5) |
-| POST | `/api/auth/sign-out-all` | Revokes every session of the user |
-
-### Later (own plans)
-
-API keys for sending mail (different lifecycle, scopes, hashing, rotation), roles, OAuth, MFA, account deletion, change email.
+Later (own plans): reset-password, change-password, sign-out-all, API keys for sending mail, roles, OAuth, MFA, account deletion, change email.
 
 ## 3. Data
 
@@ -64,9 +51,7 @@ API keys for sending mail (different lifecycle, scopes, hashing, rotation), role
 
 Failed-login counters and lockout live in Redis (3.3), not in this table.
 
-Email normalization: trim + lowercase, stored in the single `Email` column (the original casing is not kept). Do not strip `+tag` or dots (that is a provider rule). Non-ASCII addresses `[?]` reject in v1.
-
-Because normalization lives only in the application, every email input (sign-up, sign-in, resend, forgot, Redis keys) must go through one helper, for example `EmailNormalizer.Normalize`. A test covers that mixed-case input reaches the same account. Alternative if this proves fragile: `citext` column.
+Email normalization: trim + lowercase, stored in the single `Email` column (the original casing is not kept). Do not strip `+tag` or dots (that is a provider rule). Every email input (sign-up, sign-in, resend, forgot, Redis keys) goes through one helper, `EmailNormalizer.Normalize`. Alternative if this proves fragile: `citext` column.
 
 ### 3.2 PostgreSQL: `RefreshToken`
 
@@ -85,117 +70,141 @@ Because normalization lives only in the application, every email input (sign-up,
 
 | Key | Value | TTL | Purpose |
 |-----|-------|-----|---------|
-| `verify:{emailNormalized}` | HMAC of the code | 10 min | Email verification code |
+| `verify:{emailNormalized}` | HMAC of the code (server secret, never the code or a bare hash) | 10 min | Email verification code |
 | `verify:{emailNormalized}:attempts` | counter | 10 min | Wrong guesses |
 | `verify:{emailNormalized}:cooldown` | flag | 60 s | Resend throttle |
-| `reset:{emailNormalized}` (+ `:attempts`, `:cooldown`) | same shape | 15 min | Password reset code (v2) |
+| `reset:{emailNormalized}` (+ `:attempts`, `:cooldown`) | same shape | 15 min | Password reset code. Written by `forgot-password` |
 | `login:fail:{emailNormalized}` | counter | 15 min | Failed sign-ins, drives lockout |
-| `pwdchanged:{userId}` | timestamp | 15 min (= access token life) | Refuses older access tokens after a password change (v2) |
 
 Keys use the email, not the `userId`, because the caller is not authenticated yet.
 
-## 4. Code rules (Redis)
+## 4. Configuration
 
-A 6-digit code has only 1,000,000 combinations, so it needs these rules:
+Settings of the chosen technologies that this feature needs to work safely. Business numbers (attempts, cooldowns, limits) are not here; they sit in the edge cases they belong to.
 
-1. **Attempt limit.** 5 wrong guesses delete the code. The user must request a new one.
-2. **Store an HMAC of the code** with a server secret, not the code and not a bare SHA-256 (a bare hash of 6 digits breaks in milliseconds).
-3. **Resend cooldown** of 60 s plus a cap per hour, so the endpoint cannot spam third parties.
-4. A new code overwrites the old one and resets the attempts.
-5. Consume with `GETDEL` so a code is used once, even under concurrency.
-6. Generate with a cryptographic RNG (`RandomNumberGenerator`), never `Random`.
-7. Redis down on sign-up: the user stays created and unverified, `resend` fixes it later. Never return `500` for this and never roll the user back.
+### 4.1 PostgreSQL
 
-## 5. Spec: `POST /api/auth/change-password` (v2)
+| Setting | Value | Why |
+|---------|-------|-----|
+| Unique index `User(Email)` | required, created in the same migration as the `User` table | The race in `SU3` is decided by the database. A later migration leaves a window with duplicate accounts, and it only fails in production |
+| Unique index `RefreshToken(TokenHash)`; indexes on `UserId` and `FamilyId` | required | Lookup on refresh and sign-out |
+| Timestamps | `timestamptz`, the app writes UTC | No timezone drift in expiry checks |
+| Refresh rotation | one transaction, `UPDATE ... WHERE RevokedAt IS NULL` (or `SELECT ... FOR UPDATE`) | Two parallel refresh calls cannot rotate the same row (`RF5`) |
+| Connection string | secret store, `SSL Mode=Require` outside local dev | No credentials in the repo, no clear-text link |
 
-Authenticated. Body: `{ currentPassword, newPassword }`. Success: `204 No Content`.
+### 4.2 Redis
 
-Flow (Service):
-1. Load the user from the access token `sub`.
-2. Check the failure counter, then verify `currentPassword` with the hasher.
-3. Validate `newPassword` with the sign-up policy.
-4. Reject if `newPassword` equals `currentPassword`.
-5. Save the new `PasswordHash`, set `PasswordChangedAt` and `UpdatedAt`.
-6. Revoke every refresh-token family of the user **except the current one** (`sid` claim).
-7. Write `pwdchanged:{userId}` in Redis so older access tokens are refused.
-8. Send a "your password changed" email.
+| Setting | Value | Why |
+|---------|-------|-----|
+| Version | 6.2 or newer | `GETDEL` |
+| `maxmemory-policy` | `noeviction` | Eviction would drop codes and `login:fail` counters. A dropped counter lifts a lockout |
+| Persistence | AOF `everysec` `[ok]` | A restart with no persistence resets every lockout window. Losing codes only costs a resend (A4) |
+| Access | `requirepass` or an ACL user limited to `GET`, `GETDEL`, `SET`, `INCR`, `EXPIRE`, `DEL`; private network; TLS outside local dev | A reachable Redis lets anyone read codes or reset counters |
+| `docker-compose.yml` | port published to localhost only; `requirepass` set; data volume only if AOF is on `[ok]` | Dev stays off the network. A container restart without persistence wipes lockout counters, so dev behavior differs from the intended one |
+| Client timeouts | connect and command about 1 s `[ok]` | An outage fails fast, so `sign-up` still answers `202` instead of hanging |
+| Key prefix | per environment | Dev and test never share codes or counters |
 
-| # | Question | Recommendation |
-|---|----------|----------------|
-| C1 | Wrong `currentPassword` status | `400` with code `invalid_current_password`. A `401` makes clients refresh and then sign the user out |
-| C2 | Current session | Keep it, revoke the others. Needs the `sid` claim |
-| C3 | Other access tokens | Redis `pwdchanged:{userId}` checked against the token `iat`. Closes the 15 min window with no DB hit |
-| C4 | Brute force on the current password | Same failure counter as sign-in. A stolen access token must not allow free guessing |
+### 4.3 ASP.NET Core
 
-Edge cases:
-- New equals current → `400`.
-- Account `Disabled` or `Locked` with a valid token → `403`.
-- Two concurrent changes → last write wins, no extra locking in v1.
-- Redis down at step 7 → change already saved; log and continue.
-- Email send fails → do not roll back.
-- Never log either password.
+| Setting | Value | Why |
+|---------|-------|-----|
+| JWT bearer validation | validate issuer, audience, lifetime and signing key; `ValidAlgorithms` pinned (`HS256` `[ok]`) | Rejects `alg=none` and algorithm confusion |
+| `ClockSkew` | 30 s `[ok]` (default is 5 min) | The default stretches the 15 min access token to 20 min |
+| Signing keys | resolved by `kid`, loaded from the secret store | Rotation without logging everyone out |
+| `PasswordHasherOptions.IterationCount` | 600,000 or more `[ok]` (default 100,000) | PBKDF2-SHA256 needs a higher count today |
+| Rate limiter (`AddRateLimiter`) | policy on anonymous `/api/auth/*`, partitioned by client IP | Per-IP limit of `SI3` and `RV2` |
+| `ForwardedHeaders` | known proxies only | Behind a proxy the IP is otherwise missing or spoofable through `X-Forwarded-For` |
+| HTTPS | redirection + HSTS | HTTPS only |
+| CORS | explicit origin list; credentials only if A9 = cookie | No wildcard with credentials |
+| Refresh cookie (if A9 = cookie) | `HttpOnly`, `Secure`, `SameSite=Strict` `[ok]` (app and API share the same site), path `/api/auth` | Script cannot read it, sent only to the auth routes |
+| Request body size limit | small, for example 8 KB `[ok]` | Cheap guard against oversized bodies before they are parsed |
+| Logging | no request body logging; redact `Authorization` and cookies | Passwords and tokens never reach logs |
 
-Tests first (red):
-1. correct current + valid new → `204`, hash differs, `PasswordChangedAt` set.
-2. wrong current → `400`, hash unchanged, failure counter +1.
-3. new equals current → `400`.
-4. weak or too long new password → `400`.
-5. other families revoked, current family kept.
-6. no token → `401`.
+## 5. Edge cases (security)
 
-## 6. Edge cases
+### 5.1 `POST /api/auth/sign-up`
 
-### Sign-up
-- Email already verified → do not reveal. Always `202`; send a "you already have an account" email `[?]` (alternative: `409`, leaks existence). Recommend `202`.
-- Email exists, not verified → keep the row, do not overwrite the password, send a new code.
-- Two simultaneous sign-ups with the same email → the unique index decides; map the unique violation to the same response as a duplicate, never `500`.
-- Case variants (`A@x.com` / `a@x.com`) → same account, because `Email` is always saved lowercase.
-- Limits: email max 254, display name max 100, password 10 to 128 chars (a long password is a hashing DoS vector). Whitespace-only fields rejected.
+Body: `{ email, password, displayName }`. Success: `202`.
 
-### Password
-- Minimum 10, no composition rules. Breached-password check `[?]` skip in v1.
-- Equal to email or display name → reject.
-- Spaces at the ends belong to the password: do not trim.
-- Rehash on sign-in when the hasher reports outdated parameters.
+- `SU1` `[ok]` Email already **verified** → same `202`, plus a "you already have an account" email. No `409`: it would reveal that the email exists.
+- `SU2` `[ok]` Email exists, **not verified** → same `202`. Keep the row, do not overwrite the password (an attacker must not take over a pending account), send a new code within the resend cooldown (60 s) and the hourly cap (5 per email).
+- `SU3` `[ok]` Two simultaneous sign-ups, same email → the unique index decides; the violation maps to the duplicate response (`SU1`/`SU2`), never `500`.
+- `SU4` `[ok]` `A@x.com` and `a@x.com` → the same account (`EmailNormalizer`), so case cannot create a duplicate.
+- `SU5` `[ok]` Oversized email (over 254), display name (over 100) or password (over 128) → `400` before any hashing (DoS). Limits: email 254, display name 100, password 128.
+- `SU6` `[ok]` Redis or `IEmailSender` fails → user stays created, still `202`. Never `500`, never roll the user back; `resend` fixes it later. The failure is not visible to the caller.
 
-### Sign-in
-- Unknown email and wrong password → same response, similar timing (hash a dummy password when the user does not exist).
-- Unverified email → check the password **first**, then answer `403` with a distinct code so the client offers "resend". A caller without the password learns nothing.
-- Brute force → per-account lockout (5 failures, 15 min) **and** a per-IP rate limit. Lockout alone lets an attacker lock a victim out; rate limit alone lets distributed guessing through.
-- `Locked`/`Disabled` → generic failure for anonymous callers.
-- All time comparisons use server UTC. Tests use `TimeProvider`.
+### 5.2 `POST /api/auth/verify-email`
 
-### Tokens and sessions
-- Refresh token reused after rotation → theft: revoke the whole `FamilyId`.
-- Two parallel refresh calls with the same token look like reuse and log the user out. A **10 s grace window**, counted from the rotation, covers this: a replay inside it is not theft. The server keeps only hashes, so it cannot return the same successor; it issues a sibling token in the same family and leaves the first successor alive. No grace if the family has no live token left (sign-out, earlier theft) or the account is `Locked`/`Disabled`.
-- Sign-out revokes the whole **family**, not one row, so the sibling token from a grace-window replay dies too. A rotated token still ends the session. Other families of the user stay alive. It is idempotent: unknown, expired, blank or already revoked tokens are not an error.
-- Access token stays valid up to 15 min after sign-out. Accept in v1; v2 adds the `pwdchanged` check for password changes.
-- Expired refresh token → `401`, sign in again. A background job deletes old rows.
-- JWT signing key comes from configuration or a secret store, never the repo. Support more than one key (`kid`) so rotation does not log everyone out. Pin the algorithm; reject `alg=none`.
+Body: `{ email, code }`.
 
-### Verification code
-- Wrong code → `400`, counts an attempt. Expired or missing → `400`, offer resend.
-- Verifying an already verified email → idempotent success, no state change.
-- Verification and reset are `POST`, never a `GET` link, so mail scanners cannot consume them.
+- `VE1` `[ok]` Brute force of the code → 5 wrong guesses delete it. Later guesses get the same `400` as a missing code.
+- `VE2` `[ok]` Unknown email, wrong code and expired code → the same `400` (no enumeration).
+- `VE3` `[ok]` Two calls with the right code at once → only one consumes it (atomic `GETDEL`).
+- `VE4` `[ok]` Already verified → idempotent success, no state change.
+- `VE5` `[ok]` `Locked` or `Disabled` account → verifying must not turn it `Active`.
 
-### Operations
-- HTTPS only. Cookie flags `HttpOnly`, `Secure`, `SameSite` if the refresh token is a cookie. CORS limited to known origins.
-- Logs never contain passwords, codes, tokens, hashes, or full emails at info level.
+### 5.3 `POST /api/auth/resend-verification`
 
-## 7. Build order (small commits, tests first)
+Body: `{ email }`. Always `202`.
 
-v1:
-1. `User` entity + migration + unique index on `Email` + `EmailNormalizer` helper and tests.
-2. Password hasher wrapper + tests.
-3. Redis in `docker-compose.yml` + `ICodeStore` (create, verify, attempts, cooldown) + tests.
-4. `IEmailSender` (log implementation) + `sign-up` + tests (duplicate, race, case).
-5. `verify-email` + `resend-verification`.
-6. `sign-in` (lockout, timing) + JWT access token.
-7. `RefreshToken` + `refresh` with rotation and reuse detection.
-8. `sign-out` + `GET /api/users/me`.
-9. `forgot-password`.
+- `RV1` `[ok]` Unknown email, already verified, inside cooldown, hourly cap reached → all `202` with the same body and similar timing, nothing sent. The caller cannot probe accounts or learn the throttle state.
+- `RV2` `[ok]` Spam of a third party's mailbox → a 60 s cooldown and 5 per hour per email, **plus** a per-IP rate limit (20 per minute), so one IP cannot sweep many addresses.
+- `RV3` `[ok]` Redis down → `503`. A silent `202` would hide that no code was sent.
 
-v2:
-10. `reset-password`.
-11. `change-password`.
-12. `sign-out-all`.
+### 5.4 `POST /api/auth/forgot-password`
+
+Body: `{ email }`. Always `202`.
+
+- `FP1` `[ok]` Unknown email, `Locked` or `Disabled` account → `202`, nothing sent, same timing as a known email (send off the request path).
+- `FP2` `[ok]` Spam of a third party's mailbox → same limits as `RV2`.
+- `FP3` `[ok]` Email **not verified** → `202`, nothing sent, same timing. A reset code to an unverified address must not prove ownership. The user goes through `resend-verification`.
+- `FP4` `[ok]` Redis down → `503`, same as `RV3`.
+
+### 5.5 `POST /api/auth/sign-in`
+
+Body: `{ email, password }`. Success: access + refresh token.
+
+- `SI1` `[ok]` Unknown email vs wrong password → same response and similar timing (hash a dummy password when the user does not exist).
+- `SI2` `[ok]` Brute force on one account → lockout after 5 failures within 15 min. The lockout answer is the same generic failure, not a distinct `429`, so it does not confirm the account exists.
+- `SI3` `[ok]` Brute force spread over many accounts or IPs → per-IP rate limit (20 per minute). Lockout alone lets an attacker lock a victim out; rate limit alone lets distributed guessing through.
+- `SI4` `[ok]` Email **not verified** and the password is right → `403` with a distinct code so the client offers "resend". The password is checked first, so a caller without it learns nothing.
+- `SI5` `[ok]` `Locked` or `Disabled` → the same generic failure as a wrong password.
+- `SI6` `[ok]` Password over 128 characters → `400` before hashing (max 128).
+- `SI7` `[ok]` Each sign-in opens a new family, so a stolen session cannot be extended by the thief signing in again.
+
+### 5.6 `POST /api/auth/refresh`
+
+Body or cookie: the refresh token. Success: new access + refresh token.
+
+- `RF1` `[ok]` Unknown, blank, expired or revoked token → `401`, no detail.
+- `RF2` `[ok]` Rotated token used again after the grace window → revoke the whole family (theft). Both the thief and the owner must sign in again.
+- `RF3` `[ok]` Replay inside 10 s → within 10 s, counted from the rotation, issue a sibling token in the same family and leave the first successor alive (only hashes are stored, so the same successor cannot be returned). No revoke. The window must not be reachable when the family is dead or the account is blocked.
+- `RF4` `[ok]` User `Locked` or `Disabled` → `401` and revoke the family.
+- `RF5` `[ok]` Two refresh calls at once with a live token → exactly one rotation wins, the other falls under `RF3`. No double-spend that leaves two live branches outside the grace rule.
+
+### 5.7 `POST /api/auth/sign-out`
+
+Body or cookie: the refresh token. Always `204`.
+
+- `SO1` `[ok]` Unknown, expired, blank or already revoked token → still `204`, no state leak.
+- `SO2` `[ok]` A rotated (old) token still ends the session: the whole family is revoked, so a sibling token from a grace replay dies too. Other families of the user stay alive.
+- `SO3` `[ok]` One user's token must never revoke another user's family. The family comes from the token hash only, never from a request field.
+- `SO4` `[ok]` Access token stays valid up to the access token lifetime (15 min). Accepted in v1.
+
+### 5.8 `GET /api/users/me`
+
+Header: `Authorization: Bearer <access token>`.
+
+- `ME1` `[ok]` No token, expired, bad signature → `401`.
+- `ME2` `[ok]` `alg=none` or another algorithm → `401` (the algorithm is pinned).
+- `ME3` `[ok]` Token signed with an old `kid` during rotation → still valid until it expires (old keys stay in the validation set).
+- `ME4` `[ok]` `Locked` or `Disabled` account with a valid token → `403`. The status is read from the DB on each call, so a block takes effect at once.
+- `ME5` `[ok]` The response never contains `PasswordHash` or internal fields; it returns the caller's own data only, from the token `sub`.
+
+### 5.9 Cross-cutting
+
+- `X1` `[ok]` A code is never in a `GET` link, so mail scanners cannot consume it. Verify and reset are `POST`.
+- `X2` `[ok]` Logs never contain passwords, codes, tokens, hashes, or full emails at info level.
+- `X3` `[ok]` Codes come from `RandomNumberGenerator`, never `Random`. A new code overwrites the old one and resets the attempts.
+- `X4` `[ok]` Passwords keep their end spaces (no trim). The hash is upgraded on sign-in when the hasher reports outdated parameters.
+- `X5` `[ok]` HTTPS only. Time uses server UTC (`TimeProvider`).
