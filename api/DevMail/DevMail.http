@@ -1,0 +1,6 @@
+@DevMail_HostAddress = http://localhost:5098
+
+GET {{DevMail_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

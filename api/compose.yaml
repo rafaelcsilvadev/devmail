@@ -1,0 +1,7 @@
+﻿services:
+  devmail:
+    image: devmail
+    build:
+      context: .
+      dockerfile: DevMail/Dockerfile
+
