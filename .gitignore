@@ -1,3 +1,6 @@
 
 # claude-kit: machine-local skill symlinks
 **/.claude/skills/
+
+# IDE
+.idea/
