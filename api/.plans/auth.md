@@ -28,6 +28,7 @@ Open: where the client keeps the refresh token (`HttpOnly` cookie for browsers, 
 | POST | `/api/auth/sign-up` | Create the account, send the verification code |
 | POST | `/api/auth/verify-email` | `email + code` |
 | POST | `/api/auth/resend-verification` | New code. Always `202` |
+| POST | `/api/auth/forgot-password` | Send a reset code. Always `202` |
 | POST | `/api/auth/sign-in` | Returns access + refresh token |
 | POST | `/api/auth/refresh` | Rotates the refresh token |
 | POST | `/api/auth/sign-out` | Revokes the whole session (the token's family). Always `204` |
@@ -37,7 +38,6 @@ Open: where the client keeps the refresh token (`HttpOnly` cookie for browsers, 
 
 | Method | Route | Purpose |
 |--------|-------|---------|
-| POST | `/api/auth/forgot-password` | Send a reset code. Always `202` |
 | POST | `/api/auth/reset-password` | `email + code + newPassword`, revokes all sessions |
 | POST | `/api/auth/change-password` | Authenticated (see 5) |
 | POST | `/api/auth/sign-out-all` | Revokes every session of the user |
@@ -193,8 +193,9 @@ v1:
 6. `sign-in` (lockout, timing) + JWT access token.
 7. `RefreshToken` + `refresh` with rotation and reuse detection.
 8. `sign-out` + `GET /api/users/me`.
+9. `forgot-password`.
 
 v2:
-9. `forgot-password` + `reset-password`.
-10. `change-password`.
-11. `sign-out-all`.
+10. `reset-password`.
+11. `change-password`.
+12. `sign-out-all`.
