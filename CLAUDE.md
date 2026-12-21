@@ -1,3 +1,9 @@
+## Scope: do only what the user says
+
+- Do exactly what the user asks, nothing more. If they ask for tests, write only tests. If they ask for production code, change only production code.
+- Never create or edit production code (e.g. stubs, implementations) while writing tests, even to make the test compile or to see it fail. If the test cannot compile without production code, report that and wait.
+- Never touch test files when asked for production changes, and never pick the next step on your own. Propose it and wait for the user to say go.
+
 <!-- claude-kit:begin (managed by bootstrap.sh; edit outside this block, re-run to update) -->
 ## Development workflow
 
