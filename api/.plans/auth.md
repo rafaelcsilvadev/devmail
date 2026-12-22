@@ -1,6 +1,6 @@
 # Auth
 
-Status: **agreed**. Feature folders: `src/Auth/` (sign-up, sign-in, password recovery, tokens) and `src/Users/` (the account). Auth calls `IUserService`; it never touches the user repository (see software-design, section 1). Edge cases are tagged `[?]` (not discussed), `[ok]` (real) or `[x]` (dropped).
+Status: **agreed**. Feature folders: `src/Auth/` (sign-up, sign-in, password recovery, tokens) and `src/Users/` (the account). Both features read and write the same `User` table, each through its own repository and with its own business rules. Edge cases are tagged `[?]` (not discussed), `[ok]` (real) or `[x]` (dropped).
 
 This is a portfolio project: the login is deliberately simple and is **not production-grade**.
 
