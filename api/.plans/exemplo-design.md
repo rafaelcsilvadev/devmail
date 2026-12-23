@@ -1,4 +1,6 @@
-# Software Design
+# Software Design (example)
+
+> **This document is an example, not a specification.** It illustrates one possible way to organize the code. Names, layers, rules and snippets are not binding; feature plans and decisions made during development take precedence.
 
 Layered design for the DevMail API, organized by feature. There is one API project, `DevMail.csproj`, in `api/DevMail/`, next to `Program.cs` and `appsettings.json`. Each feature is a folder under `src/` and holds its own layers. A request flows through five pieces:
 
