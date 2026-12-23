@@ -7,12 +7,13 @@ using Microsoft.EntityFrameworkCore;
 namespace DevMail.Tests.Auth;
 
 // Expectations come from api/.plans/auth.md, not from the current implementation.
-public sealed class AuthServiceForgotPasswordTests(PostgresFixture postgres) : IClassFixture<PostgresFixture>, IAsyncLifetime
+public sealed class AuthServiceChangePasswordTests(PostgresFixture postgres) : IClassFixture<PostgresFixture>, IAsyncLifetime
 {
     private const string Email = "user@devmail.test";
     private const string Password = "old-password";
     private const string NewPassword = "new-password ";
     private static readonly PasswordHasher<UsersEntity> Hasher = new();
+    private Guid _userId;
 
     public async Task InitializeAsync()
     {
@@ -23,14 +24,15 @@ public sealed class AuthServiceForgotPasswordTests(PostgresFixture postgres) : I
         user.Password = Hasher.HashPassword(user, Password);
         db.Add(user);
         await db.SaveChangesAsync();
+        _userId = user.Id;
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]
-    public async Task ForgotPassword_KnownEmail_ReplacesPassword() // X4
+    public async Task ChangePassword_CorrectCurrentPassword_ReplacesPassword() // X4
     {
-        await ForgotPassword(Email);
+        await ChangePassword(_userId);
 
         var user = await SingleUser();
         Assert.True(Verifies(user, NewPassword));
@@ -39,11 +41,11 @@ public sealed class AuthServiceForgotPasswordTests(PostgresFixture postgres) : I
     }
 
     [Fact]
-    public async Task ForgotPassword_KnownEmail_StampsUpdatedAt()
+    public async Task ChangePassword_CorrectCurrentPassword_StampsUpdatedAt()
     {
         var before = DateTime.UtcNow.AddSeconds(-1);
 
-        await ForgotPassword(Email);
+        await ChangePassword(_userId);
 
         var updatedAt = (await SingleUser()).UpdatedAt;
         Assert.NotNull(updatedAt);
@@ -51,27 +53,33 @@ public sealed class AuthServiceForgotPasswordTests(PostgresFixture postgres) : I
     }
 
     [Fact]
-    public async Task ForgotPassword_MixedCaseEmailWithSpaces_FindsAccount() // SU4
+    public async Task ChangePassword_WrongCurrentPassword_ThrowsAndChangesNothing()
     {
-        await ForgotPassword(" User@DevMail.TEST ");
+        await Assert.ThrowsAsync<ValidationException>(() => ChangePassword(_userId, "wrong-password"));
 
-        Assert.True(Verifies(await SingleUser(), NewPassword));
+        await AssertUnchanged();
     }
 
     [Fact]
-    public async Task ForgotPassword_UnknownEmail_ThrowsAndChangesNothing() // RP1
+    public async Task ChangePassword_UnknownUser_ThrowsAndChangesNothing()
     {
-        await Assert.ThrowsAsync<ValidationException>(() => ForgotPassword("nobody@devmail.test"));
+        await Assert.ThrowsAsync<ValidationException>(() => ChangePassword(Guid.NewGuid()));
 
+        await AssertUnchanged();
+    }
+
+    private async Task<UsersEntity> ChangePassword(Guid userId, string currentPassword = Password)
+    {
+        await using var db = postgres.CreateContext();
+        return await new AuthService(db).ChangePassword(
+            userId, newPassword: NewPassword, currentPassword: currentPassword, default);
+    }
+
+    private async Task AssertUnchanged()
+    {
         var user = await SingleUser();
         Assert.True(Verifies(user, Password));
         Assert.Null(user.UpdatedAt);
-    }
-
-    private async Task<UsersEntity?> ForgotPassword(string email)
-    {
-        await using var db = postgres.CreateContext();
-        return await new AuthService(db).ForgotPassword(email, NewPassword, default);
     }
 
     private async Task<UsersEntity> SingleUser()

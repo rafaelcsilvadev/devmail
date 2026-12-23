@@ -1,10 +1,10 @@
 using DevMail.Auth;
 using DevMail.Users.Entities;
 using FluentValidation;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Npgsql;
 
 namespace DevMail.Tests.Auth;
 
@@ -57,16 +57,14 @@ public sealed class AuthServiceSignUpTests(PostgresFixture postgres) : IClassFix
     }
 
     [Fact]
-    public async Task SignUp_LosesRaceForSameEmail_ThrowsUniqueViolation() // SU3, the endpoint maps it to 409
+    public async Task SignUp_LosesRaceForSameEmail_ThrowsConflict() // SU3
     {
         await using var db = postgres.CreateContext(new RivalInsert(postgres, Email));
 
-        var error = await Assert.ThrowsAsync<DbUpdateException>(
+        var error = await Assert.ThrowsAsync<ValidationException>(
             () => new AuthService(db).SignUp(Email, Password, "Ann", default));
 
-        var cause = Assert.IsType<PostgresException>(error.InnerException);
-        Assert.Equal(PostgresErrorCodes.UniqueViolation, cause.SqlState);
-
+        Assert.Equal(StatusCodes.Status409Conflict.ToString(), error.Message);
         await SingleUser();
     }
 
@@ -83,7 +81,7 @@ public sealed class AuthServiceSignUpTests(PostgresFixture postgres) : IClassFix
     }
 
     // Inserts the same email right before the service saves, making the race deterministic.
-    private sealed class RivalInsert(PostgresFixture postgres, string email) : SaveChangesInterceptor
+    internal sealed class RivalInsert(PostgresFixture postgres, string email) : SaveChangesInterceptor
     {
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
