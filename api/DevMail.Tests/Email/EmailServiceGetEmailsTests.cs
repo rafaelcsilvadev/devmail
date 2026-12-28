@@ -351,7 +351,7 @@ public sealed class EmailServiceGetEmailsTests(PostgresFixture postgres)
         UsersEntity? user = null)
     {
         await using var db = postgres.CreateContext();
-        var service = new EmailService(new UnusedQueue(), db);
+        var service = new EmailService(new UnusedQueue(), db, null!, TimeProvider.System);
         return await service.GetEmailsAsync((user ?? _me).Id, box, cursor, limit, default);
     }
 

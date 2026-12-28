@@ -59,6 +59,10 @@ builder.Services.AddSingleton(services =>
 builder.Services.AddSingleton<EmailQueue>();
 builder.Services.AddSingleton<IEmailQueue>(services => services.GetRequiredService<EmailQueue>());
 builder.Services.AddScoped<IEmailService, EmailService>();
+builder.Services.AddSingleton<IEmailJobStore>(services => services.GetRequiredService<EmailQueue>());
+builder.Services.AddSingleton<IEmailNotifier, RedisEmailNotifier>();
+builder.Services.AddScoped<EmailJobProcessor>();
+builder.Services.AddHostedService<EmailWorker>();
 
 //JWT
 var jwt = JwtOptions.From(builder.Configuration);
