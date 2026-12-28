@@ -3,9 +3,15 @@ using System.Threading.RateLimiting;
 using DevMail.Auth;
 using DevMail.Auth.JWT;
 using DevMail.Data;
+using DevMail.Email;
+using DevMail.EmailJob;
 using FluentValidation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
+using MongoDB.Bson.Serialization.Serializers;
+using MongoDB.Driver;
 using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -37,6 +43,23 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
     return ConnectionMultiplexer.Connect(options);
 });
 
+//MongoDB
+BsonSerializer.TryRegisterSerializer(new GuidSerializer(GuidRepresentation.Standard));
+var mongoUrl = new MongoUrl(
+    builder.Configuration.GetConnectionString("Mongo")
+    ?? throw new InvalidOperationException("ConnectionStrings:Mongo is not configured."));
+var mongoSettings = MongoClientSettings.FromUrl(mongoUrl);
+mongoSettings.WriteConcern = WriteConcern.WMajority.With(journal: true);
+mongoSettings.ServerSelectionTimeout = TimeSpan.FromSeconds(5);
+builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongoSettings));
+builder.Services.AddSingleton(services =>
+    services.GetRequiredService<IMongoClient>().GetDatabase(mongoUrl.DatabaseName));
+
+//Email
+builder.Services.AddSingleton<EmailQueue>();
+builder.Services.AddSingleton<IEmailQueue>(services => services.GetRequiredService<EmailQueue>());
+builder.Services.AddScoped<IEmailService, EmailService>();
+
 //JWT
 var jwt = JwtOptions.From(builder.Configuration);
 builder.Services.AddSingleton(jwt);
@@ -51,7 +74,7 @@ builder.Services.AddAuthorization();
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .WithOrigins(builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [])
     .WithMethods("GET", "POST", "DELETE")
-    .WithHeaders("Authorization", "Content-Type")));
+    .WithHeaders("Authorization", "Content-Type", "Idempotency-Key")));
 
 //Rate limiting
 builder.Services.AddRateLimiter(options =>
@@ -61,6 +84,14 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy("signUp", context => PerWindow(ClientIp(context), permitLimit: 5));
     options.AddPolicy("changePassword", context => PerWindow(UserId(context), permitLimit: 5));
     options.AddPolicy("deleteUser", context => PerWindow(UserId(context), permitLimit: 5));
+
+    options.AddPolicy("sendEmail", context => RateLimitPartition.GetFixedWindowLimiter(UserId(context),
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 20,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+        }));
 
     static string ClientIp(HttpContext context) => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
@@ -77,6 +108,8 @@ builder.Services.AddRateLimiter(options =>
 });
 
 var app = builder.Build();
+
+await app.Services.GetRequiredService<EmailQueue>().EnsureIndexes();
 
 app.UseExceptionHandler(new ExceptionHandlerOptions
 {
