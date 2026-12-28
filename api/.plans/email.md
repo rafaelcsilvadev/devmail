@@ -37,7 +37,7 @@ All routes require the bearer token.
 | GET | `/api/emails/{id}` | Read one email, marks it as read. `200` |
 | PUT | `/api/emails/{id}` | Edit a draft. `204` |
 | POST | `/api/emails/{id}/send` | Queue an edited draft. `202` |
-| DELETE | `/api/emails/{id}` | Remove it from the caller's box. `204` |
+| DELETE | `/api/emails/{id}?box=inbox\|sent\|drafts` | Remove it from one of the caller's boxes. `204` |
 | GET | `/api/emails/stream` | Server-Sent Events with new mail and returned drafts. `200` |
 
 Later: attachments, saving a new draft without sending, reply and forward, search.
@@ -83,16 +83,43 @@ Recipient addresses and the sender email go through `AuthService.NormalizeEmail`
 | `idempotencyKey` | string | Unique with `senderId` |
 | `requestHash` | string | Detects the same key with another body |
 | `payload` | object | Subject, body, recipients. Never logged |
+| `isDraft` | bool | Job sends an existing draft; if the row is gone, nothing is delivered |
 | `status` | string | `queued`, `processing`, `done`, `failed` |
 | `lockedUntil` | date null | 60 s. An expired lock returns the job to the queue |
-| `attempts` | int | At most 5, then `failed` |
-| `completedAt` | date null | Set on `done`; drives the TTL |
+| `attempts` | int | Times a worker claimed the job. At most 5, then `failed` |
+| `createdAt` | date | UTC. The oldest job is claimed first |
+| `completedAt` | date null | Set on `done` and `failed`; drives the TTL |
 
-The worker claims with `findOneAndUpdate`, applies one PostgreSQL transaction, then marks `done`.
+The worker claims with `findOneAndUpdate`, applies one PostgreSQL transaction, then marks `done`. The rules are in 3.5.
 
 ### 3.4 Redis
 
 No stored keys. Pub/sub channel `inbox:{userId}`, message `{ type, emailId }` with `type` `newEmail` or `draftReturned`. No subject or body.
+
+### 3.5 Worker
+
+| Part | Role |
+|------|------|
+| `EmailQueue` | Claim, mark `done`, release for retry, mark `failed` |
+| `EmailJobProcessor` | Delivers one job to PostgreSQL and publishes the notice; testable without the loop |
+| `EmailWorker` (`BackgroundService`) | Wakes, drains the queue, one DI scope per job |
+
+Claim:
+
+- Takes the oldest job (`createdAt`) that is `queued` or `processing` with no active lock, sets the 60 s lock and adds one to `attempts`. Attempts count on claim, so a job that crashes the process also runs out.
+- If an older `queued` or `processing` job exists for the same `emailId`, the claimed one is released with a short delay and without spending the attempt, so it is not reclaimed in a tight loop.
+- On failure the job returns to `queued` with `lockedUntil` in the future. The 5th failure marks it `failed`, sets `completedAt` and logs the job id.
+- Updates after the claim filter on `_id` and `attempts`, so a late worker does not overwrite a newer claim.
+
+Delivery, in this order:
+
+1. The sender no longer exists → `done`, nothing delivered (`CC4`).
+2. The row is already `sent` or has `LastJobId` equal to the job id → nothing is written; the notice is published again (`CC2`, `DS2`).
+3. `isDraft` and the row is gone → `done` (`EX4`).
+4. A recipient does not exist → stored as `draft`, `draftReturned` to the sender (`EM4`).
+5. Otherwise → stored as `sent` with `UserId` and `SentAt`, `newEmail` to each recipient.
+
+The job is marked `done` after the commit. The content delivered is the job `payload`: editing a draft after sending it does not change what goes out. When a draft is sent more than once, the oldest job wins and the later ones are discarded; if the oldest ends as `failed`, the next one is delivered.
 
 ## 4. Configuration
 
@@ -104,7 +131,7 @@ No stored keys. Pub/sub channel `inbox:{userId}`, message `{ type, emailId }` wi
 | Write concern | `majority`, `journal: true` | A `202` must mean the job is on disk |
 | Unique index | `(senderId, idempotencyKey)` | Without it two parallel requests queue the email twice |
 | Index | `(status, lockedUntil)` | The claim and the sweep would scan the collection |
-| TTL index | `completedAt`, 24 h | The collection grows forever. `failed` jobs have no `completedAt` and are kept |
+| TTL index | `completedAt`, 24 h | The collection grows forever. Removes `done` and `failed` jobs, which also frees the `Idempotency-Key`; after that a failure is only in the log |
 | Authentication | user and password; a replica set with authentication also needs a `keyFile` | The official image runs without authentication by default |
 | Port binding | `127.0.0.1` | A published port is open to the network |
 | `ConnectionStrings:Mongo` | required; startup fails without it | No silent fallback |
@@ -187,10 +214,12 @@ No body. Header `Idempotency-Key`. Success: `202`.
 
 ### 5.6 `DELETE /api/emails/{id}`
 
-Success: `204`.
+Query: `box=inbox|sent|drafts`, required. Success: `204`.
 
-- `EX1` `[ok]` Removes it only from the caller's box; the other users keep it.
-- `EX2` `[ok]` Caller is neither sender nor recipient → `404`, nothing changes.
+- `EX1` `[ok]` Removes it only from that box; the other boxes and users keep it.
+- `EX2` `[ok]` The email is not in that box for the caller → `404`, nothing changes.
+- `EX3` `[ok]` A draft is deleted for good, with its recipients.
+- `EX4` `[ok]` Draft deleted with a send job queued → the job ends as `done`, nothing is delivered.
 
 ### 5.7 `GET /api/emails/stream`
 
@@ -205,6 +234,7 @@ Success: `200`, `text/event-stream`.
 
 - `CC1` `[ok]` Logs never contain subjects, bodies, recipient addresses, tokens or connection strings.
 - `CC2` `[ok]` The worker dies after the PostgreSQL commit and before `done` → the job runs again and changes nothing (`Emails.Id`, `LastJobId`).
-- `CC3` `[ok]` A job that always fails → `failed` after 5 attempts, never an endless loop.
+- `CC3` `[ok]` A job that always fails → `failed` after 5 attempts, never an endless loop. The user is not notified; until the job expires, the same `Idempotency-Key` answers `202` and nothing is sent.
 - `CC4` `[ok]` Sender deletes the account with a job queued → the job ends as `done`, nothing is delivered.
 - `CC5` `[ok]` Sender deletes the account after sending → recipients keep the email.
+- `CC6` `[ok]` A draft sent, edited and sent again → one delivery, of the first version, even if it had to retry.
