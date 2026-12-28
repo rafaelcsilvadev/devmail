@@ -1,5 +1,5 @@
 using DevMail.Data;
-
+using DevMail.Share.Utils;
 using DevMail.Users.Entities;
 using FluentValidation;
 using Microsoft.AspNetCore.Identity;
@@ -10,24 +10,19 @@ namespace DevMail.Auth;
 
 public interface IAuthServices
 {
-    Task<UsersEntity> SignIn(string email, string password, CancellationToken ct);
-    Task<UsersEntity> SignUp(string email, string password, string name, CancellationToken ct);
-    Task<UsersEntity> ChangePassword(Guid id, string newPassword, string currentPassword, CancellationToken ct);
-    Task<bool> DeleteUser(Guid id, string password, CancellationToken ct);
+    Task<UsersEntity> SignInAsync(string email, string password, CancellationToken ct);
+    Task<UsersEntity> SignUpAsync(string email, string password, string name, CancellationToken ct);
+    Task<UsersEntity> ChangePasswordAsync(Guid id, string newPassword, string currentPassword, CancellationToken ct);
+    Task<bool> DeleteUserAsync(Guid id, string password, CancellationToken ct);
 }
 
 public class AuthService(AppDbContext db) : IAuthServices
 {
-    private string NormalizeEmail(string email)
-    {
-        return email.Trim().ToLowerInvariant();
-    }
-
-    public async Task<UsersEntity> SignIn(string email, string password, CancellationToken ct)
+    public async Task<UsersEntity> SignInAsync(string email, string password, CancellationToken ct)
     {
         var hasher = new PasswordHasher<UsersEntity>();
 
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == NormalizeEmail(email), ct);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == email.EmailNormalize(), ct);
 
         if (user is null)
         {
@@ -44,9 +39,9 @@ public class AuthService(AppDbContext db) : IAuthServices
         return user;
     }
 
-    public async Task<UsersEntity> SignUp(string email, string password, string name, CancellationToken ct)
+    public async Task<UsersEntity> SignUpAsync(string email, string password, string name, CancellationToken ct)
     {
-        var checkUser = await db.Users.FirstOrDefaultAsync(u => u.Email == NormalizeEmail(email), ct);
+        var checkUser = await db.Users.FirstOrDefaultAsync(u => u.Email == email.EmailNormalize(), ct);
 
         if (checkUser != null)
         {
@@ -55,7 +50,7 @@ public class AuthService(AppDbContext db) : IAuthServices
 
         var user = new UsersEntity
         {
-            Email = NormalizeEmail(email),
+            Email = email.EmailNormalize(),
             Name = name,
         };
 
@@ -79,7 +74,7 @@ public class AuthService(AppDbContext db) : IAuthServices
         return user;
     }
 
-    public async Task<UsersEntity> ChangePassword(Guid id, string newPassword, string currentPassword,
+    public async Task<UsersEntity> ChangePasswordAsync(Guid id, string newPassword, string currentPassword,
         CancellationToken ct)
     {
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct);
@@ -103,7 +98,7 @@ public class AuthService(AppDbContext db) : IAuthServices
         return user;
     }
 
-    public async Task<bool> DeleteUser(Guid id, string password, CancellationToken ct)
+    public async Task<bool> DeleteUserAsync(Guid id, string password, CancellationToken ct)
     {
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct);
         if (user == null)

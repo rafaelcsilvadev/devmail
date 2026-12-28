@@ -28,7 +28,7 @@ public static class AuthEndpoints
 
                 try
                 {
-                    var user = await service.SignIn(request.Email, request.Password, ct);
+                    var user = await service.SignInAsync(request.Email, request.Password, ct);
                     return Results.Ok(
                         new
                         {
@@ -63,7 +63,7 @@ public static class AuthEndpoints
 
                 try
                 {
-                    await service.SignUp(request.Email, request.Password, request.Name, ct);
+                    await service.SignUpAsync(request.Email, request.Password, request.Name, ct);
                     return Results.Created();
                 }
                 catch (ValidationException e) when (e.Message == StatusCodes.Status409Conflict.ToString())
@@ -92,7 +92,7 @@ public static class AuthEndpoints
 
                 try
                 {
-                    await service.ChangePassword(userId, request.NewPassword, request.Password, ct);
+                    await service.ChangePasswordAsync(userId, request.NewPassword, request.Password, ct);
                     return Results.Ok();
                 }
                 catch (ValidationException e) when (e.Message == StatusCodes.Status401Unauthorized.ToString())
@@ -122,7 +122,7 @@ public static class AuthEndpoints
 
                 try
                 {
-                    var wasDeleted = await service.DeleteUser(userId, request.Password, ct);
+                    var wasDeleted = await service.DeleteUserAsync(userId, request.Password, ct);
                     if (!wasDeleted)
                     {
                         logger.LogWarning(StatusCodes.Status401Unauthorized.ToString());
