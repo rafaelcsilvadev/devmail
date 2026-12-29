@@ -63,7 +63,7 @@ public sealed class AuthServiceDeleteUserTests(PostgresFixture postgres) : IClas
     private async Task<bool> DeleteUser(Guid id, string password = Password)
     {
         await using var db = postgres.CreateContext();
-        return await new AuthService(db).DeleteUser(id, password, default);
+        return await new AuthService(db).DeleteUserAsync(id, password, default);
     }
 
     private async Task<List<string>> Emails()

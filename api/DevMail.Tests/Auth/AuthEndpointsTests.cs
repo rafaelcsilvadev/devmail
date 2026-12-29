@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using DevMail.Auth.JWT;
 using DevMail.Data;
+using DevMail.Tests.Email;
 using DevMail.Users.Entities;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -15,11 +16,13 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.JsonWebTokens;
+using MongoDB.Driver;
 
 namespace DevMail.Tests.Auth;
 
 // Expectations come from api/.plans/auth.md. Routes are the implemented ones.
-public sealed class AuthEndpointsTests(PostgresFixture postgres) : IClassFixture<PostgresFixture>, IAsyncLifetime
+public sealed class AuthEndpointsTests(PostgresFixture postgres, MongoFixture mongo)
+    : IClassFixture<PostgresFixture>, IClassFixture<MongoFixture>, IAsyncLifetime
 {
     private const string SignUpRoute = "/api/auth/signUp";
     private const string SignInRoute = "/api/auth/signIn";
@@ -479,11 +482,16 @@ public sealed class AuthEndpointsTests(PostgresFixture postgres) : IClassFixture
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Jwt:Key", new string('k', 32));
+            // Only has to be present: the database is replaced below, and Production has no default.
+            builder.UseSetting("ConnectionStrings:Mongo", "mongodb://localhost/devmail");
             builder.UseSetting("Cors:AllowedOrigins:0", AllowedOrigin);
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<AppDbContext>();
                 services.AddScoped(_ => postgres.CreateContext(interceptors));
+                services.RemoveAll<IMongoDatabase>();
+                var database = mongo.NewDatabase();
+                services.AddSingleton(_ => database);
             });
         });
 
