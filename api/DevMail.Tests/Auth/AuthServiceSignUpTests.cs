@@ -62,7 +62,7 @@ public sealed class AuthServiceSignUpTests(PostgresFixture postgres) : IClassFix
         await using var db = postgres.CreateContext(new RivalInsert(postgres, Email));
 
         var error = await Assert.ThrowsAsync<ValidationException>(
-            () => new AuthService(db).SignUp(Email, Password, "Ann", default));
+            () => new AuthService(db).SignUpAsync(Email, Password, "Ann", default));
 
         Assert.Equal(StatusCodes.Status409Conflict.ToString(), error.Message);
         await SingleUser();
@@ -71,7 +71,7 @@ public sealed class AuthServiceSignUpTests(PostgresFixture postgres) : IClassFix
     private async Task<UsersEntity?> SignUp(string email)
     {
         await using var db = postgres.CreateContext();
-        return await new AuthService(db).SignUp(email, Password, "Ann", default);
+        return await new AuthService(db).SignUpAsync(email, Password, "Ann", default);
     }
 
     private async Task<UsersEntity> SingleUser()

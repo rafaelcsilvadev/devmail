@@ -71,7 +71,7 @@ public sealed class AuthServiceChangePasswordTests(PostgresFixture postgres) : I
     private async Task<UsersEntity> ChangePassword(Guid userId, string currentPassword = Password)
     {
         await using var db = postgres.CreateContext();
-        return await new AuthService(db).ChangePassword(
+        return await new AuthService(db).ChangePasswordAsync(
             userId, newPassword: NewPassword, currentPassword: currentPassword, default);
     }
 

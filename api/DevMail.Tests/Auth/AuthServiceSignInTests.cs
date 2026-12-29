@@ -55,6 +55,6 @@ public sealed class AuthServiceSignInTests(PostgresFixture postgres) : IClassFix
     private async Task<UsersEntity?> SignIn(string email, string password)
     {
         await using var db = postgres.CreateContext();
-        return await new AuthService(db).SignIn(email, password, default);
+        return await new AuthService(db).SignInAsync(email, password, default);
     }
 }

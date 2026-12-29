@@ -49,6 +49,37 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-devmail}
 
+  mongo:
+    image: mongo:8.0
+    container_name: devmail-mongo
+    restart: unless-stopped
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -e
+        key=/data/configdb/keyfile
+        [ -f "$$key" ] || head -c 756 /dev/urandom | base64 > "$$key"
+        chown mongodb:mongodb "$$key"
+        chmod 400 "$$key"
+        exec docker-entrypoint.sh mongod --replSet rs0 --keyFile "$$key" --bind_ip_all
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-devmail}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-devmail}
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+    volumes:
+      - mongo_data:/data/db
+      - mongo_config:/data/configdb
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet -u \"$$MONGO_INITDB_ROOT_USERNAME\" -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}).ok }\""]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 10s
+
 volumes:
   postgres_data:
   redis_data:
+  mongo_data:
+  mongo_config:
