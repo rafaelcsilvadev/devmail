@@ -1331,15 +1331,6 @@
           "name": "202 - first use of a key",
           "event": [
             {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.collectionVariables.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));"
-                ]
-              }
-            },
-            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
@@ -1357,7 +1348,7 @@
             "header": [
               {
                 "key": "Idempotency-Key",
-                "value": "{{idempotencyKey}}"
+                "value": "reused-key-demo"
               },
               {
                 "key": "Content-Type",
@@ -1416,7 +1407,7 @@
             "header": [
               {
                 "key": "Idempotency-Key",
-                "value": "{{idempotencyKey}}"
+                "value": "reused-key-demo"
               },
               {
                 "key": "Content-Type",
