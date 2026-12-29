@@ -42,7 +42,7 @@ Later (own plans): `GET /api/users/me`, password recovery with proof of ownershi
 | Column | Type | Notes |
 |--------|------|-------|
 | `Id` | uuid | PK |
-| `Email` | text | Trimmed and lowercased (invariant) by `AuthService.NormalizeEmail` before saving and on every lookup. **Unique index** |
+| `Email` | text | Trimmed and lowercased (invariant) by `EmailNormalize` before saving and on every lookup. **Unique index** |
 | `Password` | text | Holds the `PasswordHasher<T>` hash (`A7`), never the plain password. Never returned, never logged |
 | `Name` | text | Stored as sent |
 | `CreatedAt` | timestamptz | UTC, `DateTime.UtcNow` (entity default) |

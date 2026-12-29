@@ -33,7 +33,7 @@ All routes require the bearer token.
 | Method | Route | Purpose |
 |--------|-------|---------|
 | POST | `/api/emails` | Queue an email. Header `Idempotency-Key`. `202` with `{ id }` |
-| GET | `/api/emails` | Paginated list: `?box=inbox\|sent\|drafts&cursor=`. `200` |
+| GET | `/api/emails` | Paginated list: `?box=inbox\|sent\|drafts&cursor=&limit=`. `200` with `{ items, nextCursor }` |
 | GET | `/api/emails/{id}` | Read one email, marks it as read. `200` |
 | PUT | `/api/emails/{id}` | Edit a draft. `204` |
 | POST | `/api/emails/{id}/send` | Queue an edited draft. `202` |
@@ -44,7 +44,7 @@ Later: attachments, saving a new draft without sending, reply and forward, searc
 
 ## 3. Data
 
-Recipient addresses and the sender email go through `AuthService.NormalizeEmail`.
+Recipient addresses and the sender email go through `EmailNormalize` (`src/Share/Utils/EmailHelpers.cs`).
 
 ### 3.1 PostgreSQL: `Emails`
 
@@ -131,6 +131,7 @@ The job is marked `done` after the commit. The content delivered is the job `pay
 | Write concern | `majority`, `journal: true` | A `202` must mean the job is on disk |
 | Unique index | `(senderId, idempotencyKey)` | Without it two parallel requests queue the email twice |
 | Index | `(status, lockedUntil)` | The claim and the sweep would scan the collection |
+| Index | `emailId` | The check for an older job of the same email would scan the collection |
 | TTL index | `completedAt`, 24 h | The collection grows forever. Removes `done` and `failed` jobs, which also frees the `Idempotency-Key`; after that a failure is only in the log |
 | Authentication | user and password; a replica set with authentication also needs a `keyFile` | The official image runs without authentication by default |
 | Port binding | `127.0.0.1` | A published port is open to the network |
@@ -141,7 +142,7 @@ The job is marked `done` after the commit. The content delivered is the job `pay
 | Setting | Value | Why |
 |---------|-------|-----|
 | Indexes | `EmailRecipients(UserId, EmailId)`, `Emails(SenderId, Status, SentAt)` | Every list filters by these |
-| Pagination | keyset on `(SentAt, Id)`, drafts on `(CreatedAt, Id)`, page 20, max 50 | `OFFSET` repeats and skips rows while new mail arrives |
+| Pagination | keyset on `(SentAt, Id)`, drafts on `(CreatedAt, Id)`, page 10, max 50 | `OFFSET` repeats and skips rows while new mail arrives |
 | EF migration | `CreateEmails` | Tables do not exist without it |
 
 ### 4.3 Redis
@@ -187,7 +188,9 @@ Success: `200`.
 
 - `EL1` `[ok]` Only the caller's mail: inbox by `EmailRecipients.UserId`, sent and drafts by `SenderId`.
 - `EL2` `[ok]` A recipient never sees another sender's draft.
-- `EL3` `[ok]` Forged cursor or huge page size → `400`, or the size capped at 50; the user filter always applies.
+- `EL3` `[ok]` Missing or unknown `box`, forged cursor or `limit` outside 1 to 50 → `400`; the user filter always applies.
+
+`cursor` is opaque to the client: it sends back the `nextCursor` of the previous page, which is `null` on the last one.
 
 ### 5.3 `GET /api/emails/{id}`
 
