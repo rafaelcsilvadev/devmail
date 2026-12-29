@@ -150,6 +150,28 @@ public sealed class EmailEndpointsTests(PostgresFixture postgres, MongoFixture m
         Assert.Single(await Jobs());
     }
 
+    [Theory] // EM11
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Send_MongoUnavailable_Returns500WithoutDetails(bool draft)
+    {
+        // Nothing listens on port 1. Only the queue of the requests uses it: startup still needs MongoDB.
+        var settings = MongoClientSettings.FromConnectionString("mongodb://127.0.0.1:1");
+        settings.ServerSelectionTimeout = TimeSpan.FromSeconds(1);
+        using var unreachable = new MongoClient(settings);
+        using var app = CreateApp(new EmailQueue(unreachable.GetDatabase("devmail")));
+        var client = await SignedIn(app);
+        var id = await Save(EmailStatusEnum.Draft, sender: Me, recipient: Ana);
+
+        var response = draft ? await SendDraft(client, id, "key") : await Send(client, "key");
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("Mongo", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("127.0.0.1", body);
+        Assert.DoesNotContain(" at ", body);
+    }
+
     [Fact]
     public async Task Send_TwentyFirstInAMinute_Returns429OnBothSendRoutes() // EM9, DS3
     {
@@ -380,7 +402,7 @@ public sealed class EmailEndpointsTests(PostgresFixture postgres, MongoFixture m
     }
 
     // The worker is removed so the queued jobs stay as the request left them.
-    private WebApplicationFactory<Program> CreateApp() =>
+    private WebApplicationFactory<Program> CreateApp(IEmailQueue? queue = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Jwt:Key", new string('k', 32));
@@ -394,6 +416,10 @@ public sealed class EmailEndpointsTests(PostgresFixture postgres, MongoFixture m
                 // Registered as an instance so disposing one app does not close the fixture connection.
                 services.AddSingleton(redis.Redis);
                 services.Remove(services.Single(s => s.ImplementationType == typeof(EmailWorker)));
+                if (queue is not null)
+                {
+                    services.AddSingleton(queue);
+                }
             });
         });
 
