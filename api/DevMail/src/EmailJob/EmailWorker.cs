@@ -1,19 +1,62 @@
+using System.Threading.Channels;
+
 namespace DevMail.EmailJob;
 
 public class EmailWorker(IEmailJobStore jobs, IServiceScopeFactory scopes, ILogger<EmailWorker> logger)
     : BackgroundService
 {
     private const int MaxAttempts = 5;
-    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
-    protected override async Task ExecuteAsync(CancellationToken ct)
+    // One pending signal is enough: a drain takes every job in the queue.
+    private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(
+        new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+
+    protected override Task ExecuteAsync(CancellationToken ct) =>
+        Task.WhenAll(WatchAsync(ct), ProcessAsync(ct));
+
+    private async Task ProcessAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(PollInterval);
-
-        do
+        while (!ct.IsCancellationRequested)
         {
             await DrainQueueAsync(ct);
-        } while (await timer.WaitForNextTickAsync(ct));
+            await WaitForWorkAsync(ct);
+        }
+    }
+
+    private async Task WaitForWorkAsync(CancellationToken ct)
+    {
+        using var sweep = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        sweep.CancelAfter(SweepInterval);
+
+        try
+        {
+            await _wake.Reader.ReadAsync(sweep.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Sweep: expired locks, retries and inserts the stream missed.
+        }
+    }
+
+    private async Task WatchAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await jobs.WatchInsertsAsync(() => _wake.Writer.TryWrite(true), ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError("Email change stream unavailable: {Error}", ex.GetType().Name);
+            }
+
+            await Task.Delay(RetryDelay, ct);
+            // Picks up what was inserted while the stream was down.
+            _wake.Writer.TryWrite(true);
+        }
     }
 
     private async Task DrainQueueAsync(CancellationToken ct)
@@ -42,7 +85,7 @@ public class EmailWorker(IEmailJobStore jobs, IServiceScopeFactory scopes, ILogg
         else if (await jobs.HasOlderPendingAsync(job, ct))
         {
             // An earlier version of this email goes first.
-            await jobs.ReleaseAsync(job, PollInterval, ct);
+            await jobs.ReleaseAsync(job, RetryDelay, ct);
         }
         else
         {
@@ -70,7 +113,7 @@ public class EmailWorker(IEmailJobStore jobs, IServiceScopeFactory scopes, ILogg
             if (job.Attempts >= MaxAttempts)
                 await FailAsync(job, ct);
             else
-                await jobs.RetryAsync(job, PollInterval * job.Attempts, ct);
+                await jobs.RetryAsync(job, RetryDelay * job.Attempts, ct);
         }
     }
 

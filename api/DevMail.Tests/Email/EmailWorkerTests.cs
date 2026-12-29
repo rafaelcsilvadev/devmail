@@ -44,12 +44,49 @@ public sealed class EmailWorkerTests(PostgresFixture postgres) : IClassFixture<P
         Assert.Equal([expected], store.Actions);
     }
 
+    // Well under the 30 s sweep: only the change stream signal can explain the wake-up.
+    private static readonly TimeSpan BeforeSweep = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public async Task Insert_WakesTheIdleWorker() // E5
+    {
+        var store = new FakeStore(NewJob(attempts: 1), hasOlder: true);
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        using var worker = NewWorker(store, provider);
+        await worker.StartAsync(default);
+        await store.Drained.WaitAsync(BeforeSweep);
+
+        store.Insert(NewJob(attempts: 1));
+        await store.WaitForActions(2).WaitAsync(BeforeSweep);
+        await worker.StopAsync(default);
+
+        Assert.Equal(["release", "release"], store.Actions);
+    }
+
+    [Fact]
+    public async Task ChangeStream_Failing_IsOpenedAgain()
+    {
+        var store = new FakeStore(NewJob(attempts: 1), hasOlder: true) { WatchFailures = 1 };
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        using var worker = NewWorker(store, provider);
+        await worker.StartAsync(default);
+
+        await store.Watching.WaitAsync(BeforeSweep);
+        store.Insert(NewJob(attempts: 1));
+        await store.WaitForActions(2).WaitAsync(BeforeSweep);
+        await worker.StopAsync(default);
+
+        Assert.Equal(["release", "release"], store.Actions);
+    }
+
+    private static EmailWorker NewWorker(FakeStore store, IServiceProvider provider) =>
+        new(store, provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<EmailWorker>.Instance);
+
     private static async Task<FakeStore> Run(EmailJobModel job, IServiceCollection services, bool hasOlder = false)
     {
         await using var provider = services.BuildServiceProvider();
         var store = new FakeStore(job, hasOlder);
-        using var worker = new EmailWorker(store, provider.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<EmailWorker>.Instance);
+        using var worker = NewWorker(store, provider);
 
         await worker.StartAsync(default);
         await store.Drained.WaitAsync(TimeSpan.FromSeconds(30));
@@ -78,7 +115,12 @@ public sealed class EmailWorkerTests(PostgresFixture postgres) : IClassFixture<P
     private sealed class FakeStore(EmailJobModel job, bool hasOlder) : IEmailJobStore
     {
         private readonly TaskCompletionSource _drained = new();
+        private readonly TaskCompletionSource _watching = new();
         private EmailJobModel? _next = job;
+        private Action? _onInsert;
+
+        public int WatchFailures { get; set; }
+        public Task Watching => _watching.Task;
 
         public List<string> Actions { get; } = [];
         public Task Drained => _drained.Task;
@@ -101,7 +143,26 @@ public sealed class EmailWorkerTests(PostgresFixture postgres) : IClassFixture<P
 
         public Task FailAsync(EmailJobModel job, CancellationToken ct) => Record("fail");
 
-        public Task WatchInsertsAsync(Action onInsert, CancellationToken ct) => Task.CompletedTask;
+        // Stays open until the worker stops, like the real change stream.
+        public Task WatchInsertsAsync(Action onInsert, CancellationToken ct)
+        {
+            if (WatchFailures-- > 0) return Task.FromException(new InvalidOperationException());
+
+            _onInsert = onInsert;
+            _watching.TrySetResult();
+            return Task.Delay(Timeout.Infinite, ct);
+        }
+
+        public void Insert(EmailJobModel inserted)
+        {
+            _next = inserted;
+            _onInsert!();
+        }
+
+        public async Task WaitForActions(int count)
+        {
+            while (Actions.Count < count) await Task.Delay(20);
+        }
 
         private Task Record(string action)
         {
