@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using DevMail.Data;
 using DevMail.Tests.Auth;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -16,7 +17,7 @@ namespace DevMail.Tests.Email;
 
 // End to end: HTTP -> MongoDB queue -> worker -> PostgreSQL -> Redis -> SSE.
 // Nothing is seeded in the database; every state is produced through the API.
-public sealed class EmailFlowTests(PostgresFixture postgres, MongoFixture mongo, RedisFixture redis)
+public sealed partial class EmailFlowTests(PostgresFixture postgres, MongoFixture mongo, RedisFixture redis)
     : IClassFixture<PostgresFixture>, IClassFixture<MongoFixture>, IClassFixture<RedisFixture>, IAsyncLifetime
 {
     private const string Route = "/api/emails";
@@ -158,7 +159,7 @@ public sealed class EmailFlowTests(PostgresFixture postgres, MongoFixture mongo,
         Assert.Equal(HttpStatusCode.Unauthorized, afterDelete.StatusCode);
     }
 
-    private WebApplicationFactory<Program> CreateApp() =>
+    private WebApplicationFactory<Program> CreateApp(Action<IWebHostBuilder>? configure = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Jwt:Key", new string('k', 32));
@@ -172,6 +173,8 @@ public sealed class EmailFlowTests(PostgresFixture postgres, MongoFixture mongo,
                 // Registered as an instance so disposing one app does not close the fixture connection.
                 services.AddSingleton(redis.Redis);
             });
+            // Runs last, so a test can override any of the services above.
+            configure?.Invoke(builder);
         });
 
     private static HttpClient Client(WebApplicationFactory<Program> app) =>
@@ -180,10 +183,12 @@ public sealed class EmailFlowTests(PostgresFixture postgres, MongoFixture mongo,
     private Task<HttpResponseMessage> SignIn(HttpClient client, string email, string password) =>
         client.PostAsJsonAsync("/api/auth/signIn", new { email, password }, _timeout.Token);
 
-    // Signs the user up and in, and returns a client authenticated as that user.
-    private async Task<HttpClient> Register(WebApplicationFactory<Program> app, string email)
+    private Task<HttpClient> Register(WebApplicationFactory<Program> app, string email) =>
+        Register(Client(app), email);
+
+    // Signs the user up and in, and returns the client authenticated as that user.
+    private async Task<HttpClient> Register(HttpClient client, string email)
     {
-        var client = Client(app);
         var signUp = await client.PostAsJsonAsync("/api/auth/signUp",
             new { email, password = Password, name = "Name" }, _timeout.Token);
         Assert.Equal(HttpStatusCode.Created, signUp.StatusCode);

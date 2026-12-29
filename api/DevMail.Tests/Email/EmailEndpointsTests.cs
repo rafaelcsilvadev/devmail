@@ -173,6 +173,22 @@ public sealed class EmailEndpointsTests(PostgresFixture postgres, MongoFixture m
     }
 
     [Fact]
+    public async Task Send_SameKeyInParallel_QueuesOneJob() // EM6
+    {
+        using var app = CreateApp();
+        var client = await SignedIn(app);
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 15).Select(_ => Send(client, "key")));
+
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.Accepted, response.StatusCode));
+        var job = Assert.Single(await Jobs());
+        foreach (var response in responses)
+        {
+            Assert.Equal(job.EmailId, await Id(response));
+        }
+    }
+
+    [Fact]
     public async Task Send_TwentyFirstInAMinute_Returns429OnBothSendRoutes() // EM9, DS3
     {
         using var app = CreateApp();
