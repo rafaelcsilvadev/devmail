@@ -77,7 +77,7 @@ builder.Services.AddAuthorization();
 //CORS
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .WithOrigins(builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [])
-    .WithMethods("GET", "POST", "DELETE")
+    .WithMethods("GET", "POST", "PUT", "DELETE")
     .WithHeaders("Authorization", "Content-Type", "Idempotency-Key")));
 
 //Rate limiting
@@ -94,6 +94,14 @@ builder.Services.AddRateLimiter(options =>
         {
             PermitLimit = 20,
             Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+        }));
+
+    // Caps open connections, not requests per window.
+    options.AddPolicy("emailStream", context => RateLimitPartition.GetConcurrencyLimiter(UserId(context),
+        _ => new ConcurrencyLimiterOptions
+        {
+            PermitLimit = 3,
             QueueLimit = 0,
         }));
 
@@ -138,5 +146,6 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
 app.MapAuthEndpoints();
+app.MapEmailEndpoints();
 
 app.Run();
